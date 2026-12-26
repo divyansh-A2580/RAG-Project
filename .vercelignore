@@ -1,0 +1,7 @@
+venv/
+venv_clean/
+venv_vercel/
+__pycache__/
+*.pyc
+.env
+.git/

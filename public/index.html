@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Offline-First Hybrid RAG</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* Minimal offline CSS fallback when Tailwind CDN is unreachable offline */
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    .layout-shell { display: flex; min-height: 100vh; }
+    .sidebar-panel {
+      width: 340px;
+      flex-shrink: 0;
+      background: #ffffff;
+      border-right: 1px solid #e2e8f0;
+      padding: 1.25rem;
+      overflow-y: auto;
+    }
+    .main-panel {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      max-height: 100vh;
+    }
+    .badge-offline {
+      background: #dcfce7;
+      color: #166534;
+      border: 1px solid #86efac;
+      border-radius: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      font-weight: 600;
+      font-size: 0.875rem;
+      text-align: center;
+    }
+    .badge-online {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fcd34d;
+      border-radius: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      font-weight: 600;
+      font-size: 0.875rem;
+      text-align: center;
+    }
+    @media (max-width: 768px) {
+      .layout-shell { flex-direction: column; }
+      .sidebar-panel { width: 100%; border-right: none; border-bottom: 1px solid #e2e8f0; }
+      .main-panel { max-height: none; }
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 antialiased">
+  <div class="layout-shell flex min-h-screen">
+    <!-- Sidebar -->
+    <aside class="sidebar-panel w-full md:w-[340px] bg-white border-r border-slate-200 p-5 flex flex-col gap-5">
+      <div>
+        <h2 class="text-base font-bold text-slate-800 flex items-center gap-2 mb-3">
+          <span>⚙️</span> Settings
+        </h2>
+
+        <!-- Offline / Online Toggle -->
+        <label class="flex items-center justify-between cursor-pointer select-none p-2.5 rounded-lg bg-slate-50 border border-slate-200 mb-3">
+          <span class="text-sm font-medium text-slate-700">Enable Online Mode</span>
+          <div class="relative inline-flex items-center">
+            <input id="onlineToggle" type="checkbox" class="sr-only peer" />
+            <div class="w-11 h-6 bg-slate-300 rounded-full peer peer-checked:bg-amber-500 transition-colors"></div>
+            <div class="absolute left-0.5 top-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform peer-checked:translate-x-5"></div>
+          </div>
+        </label>
+
+        <!-- Offline Controls -->
+        <div id="offlineSettings" class="space-y-3">
+          <div class="badge-offline">
+            🟢 Offline Mode: 100% Local Processing
+          </div>
+          <div>
+            <label for="ollamaUrl" class="block text-xs font-semibold text-slate-600 mb-1">Local Ollama URL</label>
+            <input id="ollamaUrl" type="text" value="http://localhost:11434"
+              class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          </div>
+          <div>
+            <label for="localModel" class="block text-xs font-semibold text-slate-600 mb-1">Local Ollama Model</label>
+            <select id="localModel"
+              class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+              <option value="qwen2.5:7b" selected>qwen2.5:7b (Default)</option>
+              <option value="llama3.2:3b">llama3.2:3b (Lightweight)</option>
+            </select>
+          </div>
+          <p class="text-xs text-slate-500 leading-relaxed">
+            Embeddings: <code class="bg-slate-100 px-1 rounded">nomic-embed-text</code> · Hybrid Search (0.6 Semantic + 0.4 BM25) directly in your browser.
+          </p>
+          <div class="flex items-center justify-between gap-2">
+            <button id="checkOllamaBtn" type="button"
+              class="px-2.5 py-1 text-xs font-medium rounded border border-slate-300 hover:bg-slate-100 text-slate-700">
+              Test Ollama
+            </button>
+            <span id="ollamaStatus" class="text-xs text-slate-500 truncate">Not checked</span>
+          </div>
+          <p class="text-[11px] text-slate-400 leading-snug">
+            If using from a deployed Vercel HTTPS URL, launch Ollama with <code class="bg-slate-100 px-1 rounded">OLLAMA_ORIGINS="*"</code>.
+          </p>
+        </div>
+
+        <!-- Online Controls -->
+        <div id="onlineSettings" class="hidden space-y-3">
+          <div class="badge-online">
+            🟡 Online Mode: Cloud LLM Active
+          </div>
+          <div class="p-2.5 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-800 leading-relaxed">
+            <strong>Privacy Notice:</strong> Queries and retrieved document chunks are sent to the <code class="bg-amber-100 px-1 rounded">/api/chat</code> endpoint and Google Gemini API.
+          </div>
+          <div>
+            <label for="geminiKey" class="block text-xs font-semibold text-slate-600 mb-1">Gemini API Key</label>
+            <input id="geminiKey" type="password" placeholder="Enter your Gemini API key..."
+              class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-amber-500" />
+          </div>
+          <div>
+            <label for="geminiModel" class="block text-xs font-semibold text-slate-600 mb-1">Gemini Model</label>
+            <select id="geminiModel"
+              class="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-amber-500">
+              <option value="gemini-2.5-flash" selected>gemini-2.5-flash</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <hr class="border-slate-200" />
+
+      <!-- Document Management -->
+      <div class="space-y-3">
+        <h2 class="text-base font-bold text-slate-800 flex items-center gap-2">
+          <span>📁</span> Document Management
+        </h2>
+        <label class="block">
+          <span class="block text-xs font-semibold text-slate-600 mb-1">Upload PDFs</span>
+          <input id="pdfUploadInput" type="file" accept=".pdf" multiple
+            class="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200 cursor-pointer" />
+        </label>
+        <button id="uploadBtn" type="button"
+          class="w-full py-2 px-3 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-md transition-colors">
+          Upload &amp; Index PDFs
+        </button>
+        <div id="uploadStatus" class="text-xs text-slate-500"></div>
+
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-xs font-semibold text-slate-600">Indexed Documents</span>
+            <span id="chunkBadge" class="text-xs font-medium text-slate-500">0 chunks</span>
+          </div>
+          <ul id="docList" class="space-y-1.5 max-h-44 overflow-y-auto text-xs"></ul>
+        </div>
+
+        <button id="refreshIndexBtn" type="button"
+          class="w-full py-1.5 px-3 border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-medium rounded-md transition-colors">
+          🔄 Rebuild / Refresh Index
+        </button>
+        <button id="clearChatBtn" type="button"
+          class="w-full py-1.5 px-3 border border-slate-200 hover:bg-slate-100 text-slate-600 text-xs font-medium rounded-md transition-colors">
+          🗑️ Clear Chat History
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Chat Panel -->
+    <main class="main-panel flex-1 flex flex-col h-screen">
+      <header class="bg-white border-b border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 class="text-lg font-bold text-slate-900">🔒 Offline-First Hybrid RAG</h1>
+          <p class="text-xs text-slate-500">
+            Strict Citation Grounding · Hybrid Semantic + BM25 Search · Top-4 Evidence Transparency
+          </p>
+        </div>
+        <span id="modeHeaderPill" class="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+          Local Ollama (qwen2.5:7b)
+        </span>
+      </header>
+
+      <section id="chatMessages" class="flex-1 overflow-y-auto p-6 space-y-4">
+        <div class="max-w-3xl mx-auto p-4 rounded-xl bg-white border border-slate-200 text-sm text-slate-600 shadow-sm">
+          Ask any question about your indexed PDFs below. In <strong>Offline Mode</strong>, embeddings (<code class="bg-slate-100 px-1 rounded">nomic-embed-text</code>) and answers (<code class="bg-slate-100 px-1 rounded">qwen2.5:7b</code>) run directly against your local Ollama instance with zero cloud calls.
+        </div>
+      </section>
+
+      <footer class="bg-white border-t border-slate-200 p-4">
+        <form id="chatForm" class="max-w-3xl mx-auto flex gap-2">
+          <input id="questionInput" type="text" required
+            placeholder="Ask a question about your PDF documents..."
+            class="flex-1 px-4 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-700" />
+          <button id="sendBtn" type="submit"
+            class="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold rounded-lg transition-colors">
+            Send
+          </button>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    const FALLBACK_ANSWER = "I cannot find this information in your documents.";
+    const STRICT_SYSTEM_PROMPT = [
+      "You are a high-precision, strictly grounded document assistant.",
+      "Follow these rules without exception:",
+      "1. Answer ONLY using facts explicitly stated in the <context> excerpts provided.",
+      "2. NEVER use outside knowledge, guess, or extrapolate beyond the provided context.",
+      "3. Cite the exact document name and page number in the format [filename.pdf, Page X] for EVERY factual claim.",
+      `4. If the provided context does not contain enough information to answer the question, reply with exactly: "${FALLBACK_ANSWER}"`
+    ].join("\n");
+
+    const STORAGE_CHUNKS_KEY = "rag_chunks_v2";
+    const STORAGE_EMBEDS_KEY = "rag_embeddings_v2";
+    const STORAGE_OLLAMA_URL_KEY = "rag_ollama_url";
+
+    const state = {
+      chunks: [],
+      embeddings: {},
+      busy: false,
+    };
+
+    const el = {
+      onlineToggle: document.getElementById("onlineToggle"),
+      offlineSettings: document.getElementById("offlineSettings"),
+      onlineSettings: document.getElementById("onlineSettings"),
+      ollamaUrl: document.getElementById("ollamaUrl"),
+      localModel: document.getElementById("localModel"),
+      checkOllamaBtn: document.getElementById("checkOllamaBtn"),
+      ollamaStatus: document.getElementById("ollamaStatus"),
+      geminiKey: document.getElementById("geminiKey"),
+      geminiModel: document.getElementById("geminiModel"),
+      pdfUploadInput: document.getElementById("pdfUploadInput"),
+      uploadBtn: document.getElementById("uploadBtn"),
+      uploadStatus: document.getElementById("uploadStatus"),
+      docList: document.getElementById("docList"),
+      chunkBadge: document.getElementById("chunkBadge"),
+      refreshIndexBtn: document.getElementById("refreshIndexBtn"),
+      clearChatBtn: document.getElementById("clearChatBtn"),
+      modeHeaderPill: document.getElementById("modeHeaderPill"),
+      chatMessages: document.getElementById("chatMessages"),
+      chatForm: document.getElementById("chatForm"),
+      questionInput: document.getElementById("questionInput"),
+      sendBtn: document.getElementById("sendBtn"),
+    };
+
+    function tokenize(text) {
+      return (text.toLowerCase().match(/[a-z0-9]+/g) || []);
+    }
+
+    function escapeHtml(str) {
+      const div = document.createElement("div");
+      div.textContent = str;
+      return div.innerHTML;
+    }
+
+    function chunkCacheKey(chunk) {
+      return `${chunk.chunk_id}::${chunk.text.length}`;
+    }
+
+    function saveLocalState() {
+      try {
+        localStorage.setItem(STORAGE_CHUNKS_KEY, JSON.stringify(state.chunks));
+        localStorage.setItem(STORAGE_EMBEDS_KEY, JSON.stringify(state.embeddings));
+      } catch (_err) {
+        // Ignore quota errors if very large PDFs are loaded
+      }
+    }
+
+    function loadLocalState() {
+      try {
+        const savedUrl = localStorage.getItem(STORAGE_OLLAMA_URL_KEY);
+        if (savedUrl) el.ollamaUrl.value = savedUrl;
+        const savedChunks = localStorage.getItem(STORAGE_CHUNKS_KEY);
+        if (savedChunks) state.chunks = JSON.parse(savedChunks);
+        const savedEmbeds = localStorage.getItem(STORAGE_EMBEDS_KEY);
+        if (savedEmbeds) state.embeddings = JSON.parse(savedEmbeds);
+      } catch (_err) {
+        state.chunks = [];
+        state.embeddings = {};
+      }
+    }
+
+    function updateModeUI() {
+      const online = el.onlineToggle.checked;
+      el.offlineSettings.classList.toggle("hidden", online);
+      el.onlineSettings.classList.toggle("hidden", !online);
+
+      if (online) {
+        el.modeHeaderPill.textContent = `Cloud Gemini (${el.geminiModel.value})`;
+        el.modeHeaderPill.className = "px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-200";
+      } else {
+        el.modeHeaderPill.textContent = `Local Ollama (${el.localModel.value})`;
+        el.modeHeaderPill.className = "px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200";
+      }
+    }
+
+    function renderDocList() {
+      const counts = {};
+      for (const c of state.chunks) {
+        counts[c.source] = (counts[c.source] || 0) + 1;
+      }
+      const names = Object.keys(counts).sort();
+      el.chunkBadge.textContent = `${state.chunks.length} chunks`;
+
+      if (names.length === 0) {
+        el.docList.innerHTML = `<li class="text-slate-400 italic">No documents indexed yet.</li>`;
+        return;
+      }
+
+      el.docList.innerHTML = names.map((name) => `
+        <li class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200">
+          <span class="truncate font-medium text-slate-700" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+          <span class="flex items-center gap-2 shrink-0">
+            <span class="text-slate-500">${counts[name]} chunks</span>
+            <button type="button" data-delete-doc="${escapeHtml(name)}"
+              class="text-rose-500 hover:text-rose-700 font-bold" title="Remove document">×</button>
+          </span>
+        </li>
+      `).join("");
+
+      el.docList.querySelectorAll("[data-delete-doc]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const filename = btn.getAttribute("data-delete-doc");
+          state.chunks = state.chunks.filter((c) => c.source !== filename);
+          saveLocalState();
+          renderDocList();
+          try {
+            await fetch(`/api/docs/${encodeURIComponent(filename)}`, { method: "DELETE" });
+          } catch (_err) {}
+        });
+      });
+    }
+
+    async function fetchServerChunks(mergeWithExisting = true) {
+      try {
+        const res = await fetch("/api/chunks");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const serverChunks = data.chunks || [];
+
+        if (!mergeWithExisting || state.chunks.length === 0) {
+          state.chunks = serverChunks;
+        } else {
+          const seen = new Set(state.chunks.map((c) => c.chunk_id));
+          for (const chunk of serverChunks) {
+            if (!seen.has(chunk.chunk_id)) {
+              state.chunks.push(chunk);
+            }
+          }
+        }
+        saveLocalState();
+        renderDocList();
+      } catch (_err) {
+        // Offline / no backend available: keep localStorage chunks
+        renderDocList();
+      }
+    }
+
+    async function checkOllamaConnection() {
+      const base = el.ollamaUrl.value.trim().replace(/\/+$/, "");
+      el.ollamaStatus.textContent = "Checking...";
+      el.ollamaStatus.className = "text-xs text-slate-500";
+      try {
+        const res = await fetch(`${base}/api/tags`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const models = (data.models || []).map((m) => m.name);
+        const hasEmbed = models.some((n) => n.startsWith("nomic-embed-text"));
+        el.ollamaStatus.textContent = hasEmbed
+          ? `Connected (${models.length} models)`
+          : "Connected (pull nomic-embed-text)";
+        el.ollamaStatus.className = hasEmbed
+          ? "text-xs text-emerald-700 font-medium"
+          : "text-xs text-amber-700 font-medium";
+      } catch (err) {
+        el.ollamaStatus.textContent = "Unreachable";
+        el.ollamaStatus.className = "text-xs text-rose-600 font-medium";
+      }
+    }
+
+    async function embedTextsOllama(baseUrl, texts) {
+      const res = await fetch(`${baseUrl}/api/embed`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "nomic-embed-text", input: texts }),
+      });
+      if (!res.ok) {
+        const detail = await res.text();
+        throw new Error(`Ollama embed failed (${res.status}): ${detail}`);
+      }
+      const data = await res.json();
+      return data.embeddings || [];
+    }
+
+    function cosineSimilarity(a, b) {
+      if (!a || !b || a.length !== b.length) return 0;
+      let dot = 0, normA = 0, normB = 0;
+      for (let i = 0; i < a.length; i++) {
+        dot += a[i] * b[i];
+        normA += a[i] * a[i];
+        normB += b[i] * b[i];
+      }
+      const denom = Math.sqrt(normA) * Math.sqrt(normB);
+      return denom > 0 ? dot / denom : 0;
+    }
+
+    function computeBM25Scores(question, chunks) {
+      const qTokens = tokenize(question);
+      if (qTokens.length === 0 || chunks.length === 0) return chunks.map(() => 0);
+
+      const docsTokens = chunks.map((c) => tokenize(c.text));
+      const N = docsTokens.length;
+      const avgdl = docsTokens.reduce((s, d) => s + d.length, 0) / N || 1;
+      const k1 = 1.5, b = 0.75;
+
+      const df = {};
+      for (const tokens of docsTokens) {
+        const uniq = new Set(tokens);
+        for (const t of uniq) df[t] = (df[t] || 0) + 1;
+      }
+
+      return docsTokens.map((tokens) => {
+        const dl = tokens.length || 1;
+        const tf = {};
+        for (const t of tokens) tf[t] = (tf[t] || 0) + 1;
+
+        let score = 0;
+        for (const q of qTokens) {
+          if (!tf[q]) continue;
+          const n = df[q] || 0;
+          const idf = Math.log((N - n + 0.5) / (n + 0.5) + 1);
+          const f = tf[q];
+          score += idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (dl / avgdl))));
+        }
+        return score;
+      });
+    }
+
+    async function ensureChunkEmbeddings(baseUrl) {
+      const missing = [];
+      for (const chunk of state.chunks) {
+        const key = chunkCacheKey(chunk);
+        if (!state.embeddings[key]) missing.push(chunk);
+      }
+      if (missing.length === 0) return;
+
+      const batchSize = 16;
+      for (let i = 0; i < missing.length; i += batchSize) {
+        const batch = missing.slice(i, i + batchSize);
+        const vectors = await embedTextsOllama(baseUrl, batch.map((c) => c.text));
+        batch.forEach((c, idx) => {
+          if (vectors[idx]) state.embeddings[chunkCacheKey(c)] = vectors[idx];
+        });
+      }
+      saveLocalState();
+    }
+
+    async function runOfflineRag(question) {
+      const baseUrl = el.ollamaUrl.value.trim().replace(/\/+$/, "");
+      if (state.chunks.length === 0) {
+        return { answer: FALLBACK_ANSWER, evidence: [] };
+      }
+
+      await ensureChunkEmbeddings(baseUrl);
+      const qVectors = await embedTextsOllama(baseUrl, [question]);
+      const qVec = qVectors[0];
+      if (!qVec) throw new Error("Ollama returned no query embedding.");
+
+      const semRaw = state.chunks.map((c) => {
+        const vec = state.embeddings[chunkCacheKey(c)];
+        return Math.max(0, cosineSimilarity(qVec, vec));
+      });
+      const bm25Raw = computeBM25Scores(question, state.chunks);
+      const maxSem = semRaw.reduce((a, b) => Math.max(a, b), 1e-9);
+      const maxBm25 = bm25Raw.reduce((a, b) => Math.max(a, b), 1e-9);
+
+      const ranked = state.chunks.map((chunk, idx) => {
+        const semNorm = semRaw[idx] / maxSem;
+        const bm25Norm = maxBm25 > 0 ? bm25Raw[idx] / maxBm25 : 0;
+        const hybridScore = 0.6 * semNorm + 0.4 * bm25Norm;
+        return {
+          ...chunk,
+          score: Number(hybridScore.toFixed(4)),
+        };
+      });
+
+      ranked.sort((a, b) => b.score - a.score);
+      const top4 = ranked.slice(0, 4);
+
+      const contextBlocks = top4.map((c, idx) =>
+        `[Chunk ${idx + 1} | Source: ${c.source} | Page ${c.page}]\n${c.text}`
+      ).join("\n\n---\n\n");
+
+      const userPrompt = `<context>\n${contextBlocks}\n</context>\n\nQuestion: ${question}\n\nAnswer using ONLY the context above and cite [filename.pdf, Page X] for every factual claim.`;
+
+      const chatRes = await fetch(`${baseUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: el.localModel.value,
+          stream: false,
+          options: { temperature: 0.1 },
+          messages: [
+            { role: "system", content: STRICT_SYSTEM_PROMPT },
+            { role: "user", content: userPrompt },
+          ],
+        }),
+      });
+
+      if (!chatRes.ok) {
+        const errText = await chatRes.text();
+        throw new Error(`Ollama chat failed (${chatRes.status}): ${errText}`);
+      }
+
+      const chatData = await chatRes.json();
+      const answer = (chatData.message?.content || "").trim() || FALLBACK_ANSWER;
+      const evidence = top4.map((item, idx) => ({
+        rank: idx + 1,
+        source: item.source,
+        page: item.page,
+        score: item.score,
+        text: item.text,
+      }));
+      return { answer, evidence };
+    }
+
+    async function runOnlineRag(question) {
+      const apiKey = el.geminiKey.value.trim();
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question,
+          model: el.geminiModel.value,
+          api_key: apiKey,
+          chunks: state.chunks,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `Server error (${res.status})`);
+      }
+      return data;
+    }
+
+    function appendMessage(role, content, evidence = null) {
+      const wrapper = document.createElement("div");
+      wrapper.className = "max-w-3xl mx-auto";
+
+      if (role === "user") {
+        wrapper.innerHTML = `
+          <div class="flex justify-end">
+            <div class="bg-slate-900 text-white px-4 py-2.5 rounded-2xl rounded-br-sm text-sm max-w-[85%] whitespace-pre-wrap shadow-sm">${escapeHtml(content)}</div>
+          </div>
+        `;
+      } else {
+        const evidenceHtml = evidence && evidence.length > 0
+          ? evidence.map((item) => `
+              <div class="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                <div class="text-xs font-semibold text-slate-700">
+                  #${item.rank} — <code class="bg-slate-200 px-1 rounded">${escapeHtml(item.source)}</code> (Page ${item.page}) · Score: <code class="bg-slate-200 px-1 rounded">${Number(item.score).toFixed(4)}</code>
+                </div>
+                <p class="text-xs text-slate-600 whitespace-pre-wrap leading-relaxed">${escapeHtml(item.text)}</p>
+              </div>
+            `).join("")
+          : `<p class="text-xs text-slate-500">No document chunks were retrieved.</p>`;
+
+        wrapper.innerHTML = `
+          <div class="bg-white border border-slate-200 rounded-2xl rounded-bl-sm p-4 text-sm text-slate-800 shadow-sm space-y-3">
+            <div class="whitespace-pre-wrap leading-relaxed">${escapeHtml(content)}</div>
+            <details class="border-t border-slate-100 pt-2">
+              <summary class="cursor-pointer text-xs font-semibold text-slate-600 hover:text-slate-900 select-none">
+                View Retrieved Evidence Chunks (${evidence ? evidence.length : 0})
+              </summary>
+              <div class="mt-2.5 space-y-2">${evidenceHtml}</div>
+            </details>
+          </div>
+        `;
+      }
+
+      el.chatMessages.appendChild(wrapper);
+      el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+    }
+
+    function appendErrorBanner(msg) {
+      const div = document.createElement("div");
+      div.className = "max-w-3xl mx-auto p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700";
+      div.textContent = msg;
+      el.chatMessages.appendChild(div);
+      el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+    }
+
+    // Event bindings
+    el.onlineToggle.addEventListener("change", updateModeUI);
+    el.localModel.addEventListener("change", updateModeUI);
+    el.geminiModel.addEventListener("change", updateModeUI);
+    el.ollamaUrl.addEventListener("change", () => {
+      localStorage.setItem(STORAGE_OLLAMA_URL_KEY, el.ollamaUrl.value.trim());
+    });
+    el.checkOllamaBtn.addEventListener("click", checkOllamaConnection);
+
+    el.uploadBtn.addEventListener("click", async () => {
+      const files = el.pdfUploadInput.files;
+      if (!files || files.length === 0) {
+        el.uploadStatus.textContent = "Select one or more PDF files first.";
+        return;
+      }
+      const formData = new FormData();
+      for (const f of files) formData.append("files", f);
+
+      el.uploadStatus.textContent = "Uploading and chunking PDFs...";
+      try {
+        const res = await fetch("/api/upload", { method: "POST", body: formData });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+        const uploadedNames = new Set((data.uploaded || []).map((u) => u.name));
+        state.chunks = state.chunks.filter((c) => !uploadedNames.has(c.source));
+        state.chunks.push(...(data.new_chunks || []));
+        saveLocalState();
+        renderDocList();
+
+        if (!el.onlineToggle.checked) {
+          el.uploadStatus.textContent = "Embedding new chunks locally via Ollama...";
+          await ensureChunkEmbeddings(el.ollamaUrl.value.trim().replace(/\/+$/, ""));
+        }
+        el.uploadStatus.textContent = `Indexed ${data.uploaded.length} file(s).`;
+        el.pdfUploadInput.value = "";
+      } catch (err) {
+        el.uploadStatus.textContent = `Upload failed: ${err.message}`;
+      }
+    });
+
+    el.refreshIndexBtn.addEventListener("click", async () => {
+      el.uploadStatus.textContent = "Refreshing knowledge base...";
+      state.embeddings = {};
+      await fetchServerChunks(false);
+      if (!el.onlineToggle.checked && state.chunks.length > 0) {
+        try {
+          await ensureChunkEmbeddings(el.ollamaUrl.value.trim().replace(/\/+$/, ""));
+          el.uploadStatus.textContent = `Rebuilt local embeddings (${state.chunks.length} chunks).`;
+        } catch (err) {
+          el.uploadStatus.textContent = `Loaded chunks; local Ollama embed skipped (${err.message}).`;
+        }
+      } else {
+        el.uploadStatus.textContent = `Refreshed ${state.chunks.length} chunks.`;
+      }
+    });
+
+    el.clearChatBtn.addEventListener("click", () => {
+      el.chatMessages.innerHTML = "";
+    });
+
+    el.chatForm.addEventListener("submit", async (evt) => {
+      evt.preventDefault();
+      if (state.busy) return;
+      const question = el.questionInput.value.trim();
+      if (!question) return;
+
+      if (el.onlineToggle.checked && !el.geminiKey.value.trim()) {
+        appendErrorBanner("Online Mode is enabled. Please enter your Gemini API Key in Settings.");
+        return;
+      }
+
+      state.busy = true;
+      el.sendBtn.disabled = true;
+      el.questionInput.value = "";
+      appendMessage("user", question);
+
+      const spinner = document.createElement("div");
+      spinner.className = "max-w-3xl mx-auto text-xs text-slate-500 italic px-2";
+      spinner.textContent = el.onlineToggle.checked
+        ? "Retrieving chunks and querying Gemini via /api/chat..."
+        : "Embedding query, running hybrid retrieval, and generating locally via Ollama...";
+      el.chatMessages.appendChild(spinner);
+      el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
+
+      try {
+        const result = el.onlineToggle.checked
+          ? await runOnlineRag(question)
+          : await runOfflineRag(question);
+        spinner.remove();
+        appendMessage("assistant", result.answer, result.evidence);
+      } catch (err) {
+        spinner.remove();
+        appendErrorBanner(`Error: ${err.message}`);
+      } finally {
+        state.busy = false;
+        el.sendBtn.disabled = false;
+      }
+    });
+
+    // Boot
+    (async function init() {
+      loadLocalState();
+      updateModeUI();
+      await fetchServerChunks(true);
+      checkOllamaConnection();
+    })();
+  </script>
+</body>
+</html>

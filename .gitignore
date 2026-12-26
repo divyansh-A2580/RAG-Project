@@ -1,0 +1,13 @@
+venv/
+venv_clean/
+venv_vercel/
+__pycache__/
+*.pyc
+*.pyo
+.env
+.env.*
+.vercel/
+.DS_Store
+chroma_db/
+rerank_cache/
+chunks.pkl
